@@ -101,20 +101,40 @@
           float hR = luma(texture2D(map, vUv + vec2(texel.x,0.0)).rgb);
           float hD = luma(texture2D(map, vUv - vec2(0.0,texel.y)).rgb);
           float hU = luma(texture2D(map, vUv + vec2(0.0,texel.y)).rgb);
-          vec3 n = normalize(vec3((hL-hR)*48.0, (hD-hU)*48.0, 1.0));
+          vec3 n = normalize(vec3((hL-hR)*18.0, (hD-hU)*18.0, 1.0));
           vec3 light = normalize(vec3(-0.55, 0.72, 0.9));
           float ndl = dot(n, light);
           float edge = length(vec2(hL-hR, hD-hU));
-          vec3 color = albedo + ndl * 0.22;
-          color += vec3(0.62,0.95,0.9) * smoothstep(0.02,0.09,edge) * smoothstep(0.05,0.55,ndl);
-          color -= vec3(0.05,0.1,0.12) * smoothstep(0.02,0.09,edge) * smoothstep(0.05,0.45,-ndl);
-          vec2 p = vec2(vUv.x * 2.0 - 1.0, vUv.y * 2.0 - 1.0);
-          float d = distance(p, focus);
-          color += vec3(0.35,0.85,0.78) * glow * smoothstep(0.18, 0.0, d);
+          vec3 color = albedo + ndl * 0.16;
+          color += vec3(0.55,0.92,0.88) * smoothstep(0.025,0.1,edge) * smoothstep(0.05,0.55,ndl);
           gl_FragColor = vec4(clamp(color,0.0,1.0), 1.0);
         }`
     });
     scene.add(new THREE.Mesh(new THREE.PlaneGeometry(MAP_W, MAP_H), mat));
+    const plate = new THREE.Group();
+    scene.add(plate);
+    const toV = (lon, lat, z = 0) => new THREE.Vector3((lon / 180) * (MAP_W / 2), (lat / 90) * (MAP_H / 2), z);
+    let countries = [];
+    const dataUrl = here
+      ? "countries.json"
+      : "https://raw.githubusercontent.com/svirchok120982-art/resortos-map/main/countries.json";
+    fetch(dataUrl).then((r) => r.json()).then((data) => {
+      countries = data;
+      const pos = [];
+      for (const country of data) {
+        for (const ring of country.rings) {
+          for (let i = 0; i < ring.length - 1; i++) {
+            if (Math.abs(ring[i][0] - ring[i + 1][0]) > 40) continue;
+            const a = toV(ring[i][0], ring[i][1], 0.02);
+            const b = toV(ring[i + 1][0], ring[i + 1][1], 0.02);
+            pos.push(a.x, a.y, a.z, b.x, b.y, b.z);
+          }
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      scene.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xd8fff8, transparent: true, opacity: 0.55 })));
+    }).catch(() => {});
     const pins = places.map((p) => {
       const mesh = new THREE.Mesh(
         new THREE.SphereGeometry(0.012, 12, 12),
@@ -146,6 +166,57 @@
     new ResizeObserver(resize).observe(stage);
     zoom = worldZoom(); target.z = zoom; resize();
 
+    function drawPlate(lon, lat) {
+      for (const child of [...plate.children]) {
+        plate.remove(child);
+        child.geometry?.dispose();
+      }
+      let best = null;
+      let area = Infinity;
+      const inside = (ring) => {
+        let on = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const yi = ring[i][1], yj = ring[j][1];
+          if ((yi > lat) !== (yj > lat) && lon < ((ring[j][0] - ring[i][0]) * (lat - yi)) / ((yj - yi) || 1e-12) + ring[i][0]) on = !on;
+        }
+        return on;
+      };
+      for (const country of countries) {
+        for (const ring of country.rings) {
+          if (!inside(ring)) continue;
+          let a = 0;
+          for (let i = 0; i < ring.length - 1; i++) a += ring[i][0] * ring[i + 1][1] - ring[i + 1][0] * ring[i][1];
+          a = Math.abs(a);
+          if (a < area) { area = a; best = country; }
+        }
+      }
+      if (!best) return;
+      const rings = best.rings.filter((ring) => {
+        let minX = 180, maxX = -180, minY = 90, maxY = -90;
+        for (const p of ring) { if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0]; if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1]; }
+        if (maxX - minX < 50 && maxY - minY < 40) return true;
+        const cxr = (minX + maxX) / 2, cyr = (minY + maxY) / 2;
+        let dx = Math.abs(cxr - lon); if (dx > 180) dx = 360 - dx;
+        return dx < 26 && Math.abs(cyr - lat) < 20;
+      });
+      const use = rings.length ? rings : best.rings.slice(0, 1);
+      const shadowMat = new THREE.MeshBasicMaterial({ color: 0x01060a, transparent: true, opacity: 0.9, depthWrite: false });
+      const fillMat = new THREE.MeshBasicMaterial({ color: 0x8fe3d6, transparent: true, opacity: 0.2, depthWrite: false });
+      const rimMat = new THREE.LineBasicMaterial({ color: 0xf7fffc });
+      for (const ring of use) {
+        if (ring.length < 4) continue;
+        const pts = ring.map((p) => new THREE.Vector2((p[0] / 180) * (MAP_W / 2), (p[1] / 90) * (MAP_H / 2)));
+        const shape = new THREE.Shape(pts);
+        const geo = new THREE.ShapeGeometry(shape);
+        const shadow = new THREE.Mesh(geo, shadowMat);
+        shadow.position.set(0.01, -0.012, 0.03);
+        const fill = new THREE.Mesh(geo, fillMat);
+        fill.position.z = 0.04;
+        plate.add(shadow, fill);
+        plate.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(ring.map((p) => toV(p[0], p[1], 0.05))), rimMat));
+      }
+    }
+
     function select(id) {
       focusId = id;
       const p = places.find((item) => item[0] === id);
@@ -154,8 +225,8 @@
       target.x = (p[4] / 180) * (MAP_W / 2);
       target.y = (p[3] / 90) * (MAP_H / 2);
       target.z = Math.min(5.5, Math.max(2.4, worldZoom() * 3.2));
-      uniforms.focus.value.set(p[4] / 180, p[3] / 90);
       ease = true;
+      drawPlate(p[4], p[3]);
     }
 
     let drag = false, moved = 0, lx = 0, ly = 0;
@@ -196,7 +267,7 @@
         const k = 1 - Math.exp(-dt * 3.1);
         cx += (target.x - cx) * k; cy += (target.y - cy) * k; zoom += (target.z - zoom) * k;
       }
-      uniforms.glow.value = focusId ? 0.55 + Math.sin(clock.elapsedTime * 2.4) * 0.2 : 0;
+      uniforms.glow.value = 0;
       const { viewH } = apply();
       const s = (viewH / Math.max(1, stage.clientHeight)) * 14;
       pins.forEach((pin) => { pin.scale.setScalar(pin.userData.id === focusId ? s * 1.6 : s); });
